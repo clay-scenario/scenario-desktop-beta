@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Download Scenario</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --fg: #f5f5f7;
+        --muted: #9a9aa2;
+        --bg: #0d0d0f;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 32px 20px;
+        background: var(--bg);
+        color: var(--fg);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        line-height: 1.5;
+        text-align: center;
+      }
+      main {
+        width: 100%;
+        max-width: 540px;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 1.6rem;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+      p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 0.95rem;
+      }
+      .buttons {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        justify-content: center;
+        margin-top: 24px;
+      }
+      .button {
+        display: inline-block;
+        padding: 13px 26px;
+        border: 1px solid rgba(255, 255, 255, 0.25);
+        border-radius: 999px;
+        color: var(--fg);
+        font-size: 0.95rem;
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .button--primary {
+        background: var(--fg);
+        border-color: var(--fg);
+        color: var(--bg);
+      }
+      .button:hover {
+        opacity: 0.85;
+      }
+      .hint {
+        margin-top: 18px;
+        font-size: 0.85rem;
+      }
+      .links {
+        margin: 14px 0 0;
+        padding: 0;
+        list-style: none;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 20px;
+        justify-content: center;
+      }
+      .all {
+        margin-top: 32px;
+        font-size: 0.85rem;
+      }
+      .all summary {
+        cursor: pointer;
+        color: var(--muted);
+      }
+      a {
+        color: var(--fg);
+      }
+    </style>
+  </head>
+
+  <body>
+    <main>
+      <h1 id="heading">Download Scenario</h1>
+      <p id="subheading"></p>
+      <div class="buttons" id="buttons"></div>
+      <p class="hint" id="hint"></p>
+
+      <details class="all" id="all">
+        <summary>All downloads</summary>
+        <ul class="links" id="allList"></ul>
+      </details>
+
+      <!-- Static duplicates of the production URLs so the page still works with scripting off. -->
+      <noscript>
+        <p class="hint">Choose your build:</p>
+        <ul class="links">
+          <li>
+            <a href="https://github.com/clay-scenario/scenario-desktop-releases/releases/latest/download/Scenario-arm64.dmg"
+              >macOS · Apple silicon</a
+            >
+          </li>
+          <li>
+            <a href="https://github.com/clay-scenario/scenario-desktop-releases/releases/latest/download/Scenario-x64.dmg"
+              >macOS · Intel</a
+            >
+          </li>
+          <li>
+            <a href="https://github.com/clay-scenario/scenario-desktop-releases/releases/latest/download/Scenario-Setup-x64.exe"
+              >Windows · x64</a
+            >
+          </li>
+          <li>
+            <a href="https://github.com/clay-scenario/scenario-desktop-releases/releases/latest/download/Scenario-Setup-arm64.exe"
+              >Windows · ARM64</a
+            >
+          </li>
+        </ul>
+      </noscript>
+    </main>
+
+    <script>
+      (function () {
+        "use strict";
+
+        var OWNER = "clay-scenario";
+
+        var CHANNELS = {
+          production: { repo: "scenario-desktop-releases", slug: "Scenario", name: "Scenario" },
+          beta: { repo: "scenario-desktop-beta", slug: "Scenario-Beta", name: "Scenario Beta" },
+        };
+
+        // Aliases let marketing links stay human-readable, e.g. ?build=mac-apple-silicon.
+        var FORCED_BUILDS = {
+          "mac-arm64": "macArm",
+          "mac-apple-silicon": "macArm",
+          "mac-x64": "macIntel",
+          "mac-intel": "macIntel",
+          "win-x64": "winX64",
+          "win-arm64": "winArm",
+        };
+
+        var ARM_GPUS = /apple\s*(m\d|gpu|silicon)|adreno|qualcomm|snapdragon/i;
+        var X86_GPUS = /intel|amd|radeon|nvidia|geforce/i;
+
+        // How long to wait for the release API (exact asset URL + version) before falling back to the
+        // static /releases/latest/download/ URL, which needs no network round trip.
+        var API_TIMEOUT_MS = 1200;
+        var AUTO_DOWNLOAD_DELAY_MS = 600;
+
+        function readGpuRenderer() {
+          try {
+            var canvas = document.createElement("canvas");
+            var gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
+            if (!gl) return "";
+            var debugInfo = gl.getExtension("WEBGL_debug_renderer_info");
+            return String(
+              (debugInfo && gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL)) || gl.getParameter(gl.RENDERER) || "",
+            );
+          } catch (error) {
+            return "";
+          }
+        }
+
+        // Safari and Firefox expose no architecture at all, so fall back to the GPU string: Apple
+        // silicon reports an Apple GPU, Windows-on-ARM reports Adreno/Snapdragon.
+        function archFromHeuristics() {
+          if (/aarch64|arm64|armv[78]/i.test(navigator.userAgent || "")) return "arm64";
+
+          var renderer = readGpuRenderer();
+          if (X86_GPUS.test(renderer)) return "x64";
+          if (ARM_GPUS.test(renderer)) return "arm64";
+
+          return "unknown";
+        }
+
+        function detectArch() {
+          var uaData = navigator.userAgentData;
+          if (!uaData || typeof uaData.getHighEntropyValues !== "function") {
+            return Promise.resolve(archFromHeuristics());
+          }
+
+          return uaData
+            .getHighEntropyValues(["architecture"])
+            .then(function (hints) {
+              if (hints.architecture === "arm") return "arm64";
+              if (hints.architecture === "x86") return "x64";
+              return archFromHeuristics();
+            })
+            .catch(archFromHeuristics);
+        }
+
+        function detectOs() {
+          var ua = navigator.userAgent || "";
+          var platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+
+          if (/android/i.test(ua)) return "android";
+          // iPadOS in desktop mode claims to be MacIntel; touch points give it away.
+          if (/iphone|ipod|ipad/i.test(ua) || (/^MacIntel$/.test(platform) && navigator.maxTouchPoints > 1)) {
+            return "ios";
+          }
+          if (/mac/i.test(platform) || /mac os x/i.test(ua)) return "mac";
+          if (/win/i.test(platform) || /windows/i.test(ua)) return "windows";
+          if (/linux|x11|cros/i.test(ua)) return "linux";
+
+          return "unknown";
+        }
+
+        function buildsFor(channel) {
+          var config = CHANNELS[channel];
+          var base = "https://github.com/" + OWNER + "/" + config.repo + "/releases/latest/download/";
+
+          return {
+            macArm: {
+              label: "macOS · Apple silicon",
+              action: "Download for Mac (Apple silicon)",
+              file: config.slug + "-arm64.dmg",
+              url: base + config.slug + "-arm64.dmg",
+            },
+            macIntel: {
+              label: "macOS · Intel",
+              action: "Download for Mac (Intel)",
+              file: config.slug + "-x64.dmg",
+              url: base + config.slug + "-x64.dmg",
+            },
+            winX64: {
+              label: "Windows · x64",
+              action: "Download for Windows (x64)",
+              file: config.slug + "-Setup-x64.exe",
+              url: base + config.slug + "-Setup-x64.exe",
+            },
+            winArm: {
+              label: "Windows · ARM64",
+              action: "Download for Windows (ARM64)",
+              file: config.slug + "-Setup-arm64.exe",
+              url: base + config.slug + "-Setup-arm64.exe",
+            },
+          };
+        }
+
+        function targetFor(os, arch) {
+          if (os === "mac") {
+            return arch === "x64"
+              ? { key: "macIntel", alt: "macArm", isCertain: true }
+              : { key: "macArm", alt: "macIntel", isCertain: arch === "arm64" };
+          }
+
+          // Windows on ARM runs the x64 installer under emulation, so x64 is a safe unknown default.
+          if (os === "windows") {
+            return arch === "arm64"
+              ? { key: "winArm", alt: "winX64", isCertain: true }
+              : { key: "winX64", alt: "winArm", isCertain: true };
+          }
+
+          return null;
+        }
+
+        // The API is CORS-enabled and reports both the version and whether a release exists at all, so
+        // an unpublished channel shows a message here instead of forwarding people to a GitHub 404. A
+        // rate-limited or offline API is "unavailable", NOT "missing" — that case still downloads.
+        function fetchRelease(channel) {
+          return fetch("https://api.github.com/repos/" + OWNER + "/" + CHANNELS[channel].repo + "/releases/latest")
+            .then(function (response) {
+              if (response.ok) {
+                return response.json().then(function (release) {
+                  return { status: "found", release: release };
+                });
+              }
+              return { status: response.status === 404 ? "missing" : "unavailable" };
+            })
+            .catch(function () {
+              return { status: "unavailable" };
+            });
+        }
+
+        function withTimeout(promise, timeoutMs) {
+          return Promise.race([
+            promise,
+            new Promise(function (resolve) {
+              setTimeout(function () {
+                resolve({ status: "pending" });
+              }, timeoutMs);
+            }),
+          ]);
+        }
+
+        // Prefer the asset URL the API reported; fall back to the permanent /latest/download/ link.
+        function resolveUrl(releaseState, build) {
+          var release = releaseState && releaseState.release;
+          if (!release || !release.assets) return build.url;
+
+          for (var index = 0; index < release.assets.length; index += 1) {
+            if (release.assets[index].name === build.file) return release.assets[index].browser_download_url;
+          }
+
+          return build.url;
+        }
+
+        function element(id) {
+          return document.getElementById(id);
+        }
+
+        function renderButtons(entries) {
+          var container = element("buttons");
+          container.textContent = "";
+
+          entries.forEach(function (entry, index) {
+            var link = document.createElement("a");
+            link.className = "button" + (index === 0 ? " button--primary" : "");
+            link.href = entry.url;
+            link.rel = "noopener";
+            link.textContent = entry.action;
+            container.appendChild(link);
+          });
+        }
+
+        function renderAllDownloads(builds) {
+          var list = element("allList");
+          list.textContent = "";
+
+          Object.keys(builds).forEach(function (key) {
+            var item = document.createElement("li");
+            var link = document.createElement("a");
+            link.href = builds[key].url;
+            link.rel = "noopener";
+            link.textContent = builds[key].label;
+            item.appendChild(link);
+            list.appendChild(item);
+          });
+        }
+
+        function renderRetryHint(url) {
+          var hint = element("hint");
+          hint.textContent = "Download didn't start? ";
+
+          var retry = document.createElement("a");
+          retry.href = url;
+          retry.rel = "noopener";
+          retry.textContent = "Start it manually";
+          hint.appendChild(retry);
+        }
+
+        function start() {
+          var params = new URLSearchParams(window.location.search);
+          var channel = params.get("channel") === "beta" ? "beta" : "production";
+          var forcedKey = FORCED_BUILDS[String(params.get("build") || "").toLowerCase()];
+          var builds = buildsFor(channel);
+          var productName = CHANNELS[channel].name;
+
+          document.title = "Download " + productName;
+          renderAllDownloads(builds);
+
+          var isMissing = false;
+          var releasePromise = fetchRelease(channel);
+
+          function showMissing() {
+            isMissing = true;
+            element("heading").textContent = "No builds published yet";
+            element("subheading").textContent = productName + " for desktop has not been released yet.";
+            element("buttons").textContent = "";
+            element("hint").textContent = "";
+          }
+
+          // A slow API answer can land after the download already started; only act on "missing".
+          releasePromise.then(function (releaseState) {
+            if (releaseState.status === "missing") showMissing();
+          });
+
+          Promise.all([detectArch(), withTimeout(releasePromise, API_TIMEOUT_MS)]).then(function (results) {
+            if (isMissing) return;
+
+            var arch = results[0];
+            var releaseState = results[1];
+            var os = detectOs();
+            var target = forcedKey ? { key: forcedKey, alt: null, isCertain: true } : targetFor(os, arch);
+
+            if (!target) {
+              element("heading").textContent = "Desktop app for Mac and Windows";
+              element("subheading").textContent =
+                os === "linux"
+                  ? productName + " for desktop supports macOS and Windows."
+                  : "Open this page on your Mac or PC to download " + productName + ".";
+              element("all").open = true;
+              return;
+            }
+
+            if (!target.isCertain) {
+              element("heading").textContent = "Which Mac do you have?";
+              element("subheading").textContent =
+                "We couldn't detect your chip. Apple menu → About This Mac: an M-series chip means Apple silicon.";
+              renderButtons([builds.macArm, builds.macIntel]);
+              return;
+            }
+
+            var build = builds[target.key];
+            var downloadUrl = resolveUrl(releaseState, build);
+            var version = releaseState.release ? releaseState.release.tag_name : "";
+
+            element("heading").textContent = "Downloading " + productName + "…";
+            element("subheading").textContent = build.label + (version ? " · " + version : "");
+            renderButtons(target.alt ? [{ action: build.action, url: downloadUrl }, builds[target.alt]] : [build]);
+            renderRetryHint(downloadUrl);
+
+            setTimeout(function () {
+              if (isMissing) return;
+              window.location.href = downloadUrl;
+            }, AUTO_DOWNLOAD_DELAY_MS);
+          });
+        }
+
+        start();
+      })();
+    </script>
+  </body>
+</html>
